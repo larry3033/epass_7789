@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>epass Web 内容编辑器</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">EPASS / CONTENT STUDIO</p>
+      <h1>设备内容编辑器</h1>
+    </div>
+    <div class="device-mark"><span></span>240 × 320</div>
+  </header>
+
+  <main class="shell">
+    <nav class="tabs" aria-label="工具页签">
+      <button class="tab active" data-tab="animation">动画制作</button>
+      <button class="tab" data-tab="friend">扩列图</button>
+      <button class="tab" data-tab="raw">Raw 还原</button>
+    </nav>
+
+    <section id="animation" class="tab-panel active">
+      <div class="workspace-grid">
+        <div class="controls">
+          <div class="section-heading"><span class="number">01</span><div><h2>动画源</h2><p>浏览器直接读取视频或 JPEG 图片序列</p></div></div>
+          <label class="dropzone" id="animDrop">
+            <input id="animFiles" type="file" accept="video/*,image/jpeg,image/png" multiple>
+            <strong>拖入视频或图片序列</strong><span>也可以点击选择文件</span>
+          </label>
+          <p id="animSourceInfo" class="muted">尚未选择内容</p>
+
+          <div class="section-heading compact"><span class="number">02</span><div><h2>画面与输出</h2><p>目标画布固定为竖屏设备尺寸</p></div></div>
+          <div class="form-grid">
+            <label>帧率 <input id="animFps" type="number" min="1" max="60" value="24"> <small>fps</small></label>
+            <label>质量 <input id="animQuality" type="number" min="1" max="31" value="7"> <small>q:v</small></label>
+            <label>开始 <input id="animStart" type="number" min="0" step="0.1" value="0"> <small>秒</small></label>
+            <label>时长 <input id="animDuration" type="number" min="0" step="0.1" value="0"> <small>0 = 结尾</small></label>
+          </div>
+          <div class="form-grid output-grid">
+            <label>动画目录名 <input id="animName" value="动画1" maxlength="64"></label>
+            <label>文件类型 <select id="animType"><option value="loop.avi">loop.avi（循环）</option><option value="intro.avi">intro.avi（入场）</option></select></label>
+          </div>
+          <div class="crop-tools"><button id="resetCrop" class="ghost">重置裁切</button><span>在右侧预览中拖动选择保留区域</span></div>
+          <button id="buildAnim" class="primary" disabled>生成并下载 AVI</button>
+          <p id="animStatus" class="status"></p>
+        </div>
+        <div class="preview-panel">
+          <div class="preview-head"><span>实时预览</span><span id="cropInfo">自动适配 240×320</span></div>
+          <div class="portrait-stage"><canvas id="animCanvas" width="240" height="320"></canvas><div id="canvasHint">选择源文件后预览</div></div>
+          <div class="timeline"><input id="previewTime" type="range" min="0" max="0" step="0.01" value="0" disabled><span id="timeLabel">00:00</span></div>
+          <div class="preview-note">视频输出使用浏览器 JPEG 编码并封装为固件可读的 RIFF/MJPEG AVI。</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="friend" class="tab-panel">
+      <div class="workspace-grid">
+        <div class="controls">
+          <div class="section-heading"><span class="number">01</span><div><h2>选择图片</h2><p>生成 SD 卡上的 <code>friend.raw</code></p></div></div>
+          <label class="dropzone" id="friendDrop">
+            <input id="friendFile" type="file" accept="image/*">
+            <strong>拖入一张图片</strong><span>PNG、JPG、BMP、GIF 均可</span>
+          </label>
+          <p id="friendInfo" class="muted">尚未选择图片</p>
+          <div class="section-heading compact"><span class="number">02</span><div><h2>适配方式</h2><p>切换预览后再导出</p></div></div>
+          <div class="choice-row"><label><input type="radio" name="fitMode" value="crop" checked> 等比裁切</label><label><input type="radio" name="fitMode" value="stretch"> 拉伸填满</label></div>
+          <button id="downloadFriend" class="primary" disabled>下载 friend.raw</button>
+          <p id="friendStatus" class="status"></p>
+        </div>
+        <div class="preview-panel"><div class="preview-head"><span>目标效果预览</span><span>RGB565 / Little Endian</span></div><div class="portrait-stage"><canvas id="friendCanvas" width="240" height="320"></canvas><div id="friendHint">选择图片后预览</div></div><div class="preview-note">输出大小固定为 153,600 字节（240 × 320 × 2）。</div></div>
+      </div>
+    </section>
+
+    <section id="raw" class="tab-panel">
+      <div class="workspace-grid">
+        <div class="controls">
+          <div class="section-heading"><span class="number">01</span><div><h2>读取裸数据</h2><p>按 RGB565 小端解码并检查尺寸</p></div></div>
+          <label class="dropzone" id="rawDrop"><input id="rawFile" type="file" accept=".raw,.bin,application/octet-stream"><strong>拖入 friend.raw</strong><span>也支持其他 RGB565 裸数据</span></label>
+          <div class="form-grid"><label>宽度 <input id="rawWidth" type="number" min="1" value="240"></label><label>高度 <input id="rawHeight" type="number" min="1" value="320"></label></div>
+          <p id="rawInfo" class="muted">尚未选择数据</p><button id="downloadRawImage" class="primary" disabled>导出 PNG</button><p id="rawStatus" class="status"></p>
+        </div>
+        <div class="preview-panel"><div class="preview-head"><span>解码预览</span><span id="rawExpected">需要 153,600 字节</span></div><div class="portrait-stage"><canvas id="rawCanvas" width="240" height="320"></canvas><div id="rawHint">选择 raw 文件后预览</div></div><div class="preview-note">多余字节会被忽略，不足时不会生成预览。</div></div>
+      </div>
+    </section>
+  </main>
+  <footer>epass WebUI · 所有处理均在本地浏览器完成，文件不会上传。</footer>
+  <script src="app.js"></script>
+</body>
+</html>

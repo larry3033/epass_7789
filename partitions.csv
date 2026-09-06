@@ -1,0 +1,8 @@
+# epass 自定义分区表（换屏后布局，2026-08-29）
+# factory 扩到 8MB：容纳内嵌 APHT.ttf 全字库（2.1MB，Tiny TTF 直接从 flash 渲染）
+# + 开机动画 sintro.avi（240×320）+ 固件代码。
+# 原 fonts 分区（GB2312 bin 字库方案）已废弃删除。
+# Name,   Type, SubType, Offset,  Size,    Flags
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 0x800000,

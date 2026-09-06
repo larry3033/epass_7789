@@ -1,0 +1,12 @@
+dependencies:
+  idf: ">=5.0"
+  # 显式声明 lvgl v9，避免 esp_lvgl_port 的 ">=8,<10" 范围被组件管理器解析出 v8 或冲突
+  lvgl/lvgl: "^9.2"
+  espressif/esp_lvgl_port: "^2.3"
+  # MJPEG 解码（乐鑫官方 SIMD 加速解码器）
+  espressif/esp_new_jpeg: "^1.0"
+  # JSON（碰一碰交友 meta 文件）
+  espressif/cjson: "^1.7"
+  # WS2812 氛围灯（IO16/17 各 3 颗，RMT 后端；IDF 6 需 2.x，1.x 用已移除的 legacy RMT 驱动）
+  espressif/led_strip: "^2.0"
+

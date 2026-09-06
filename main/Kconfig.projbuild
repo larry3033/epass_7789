@@ -1,0 +1,12 @@
+menu "EPASS Application"
+
+config EPASS_MJPEG_SOURCE_SD
+    bool "Use SD card as MJPEG source (SDIO)"
+    default n
+    help
+        Select SD card (SDMMC/SDIO) as the MJPEG source.
+        WARNING: SD card circuit is not designed yet - this path
+        compiles but is NOT tested on hardware.
+        Keep disabled to use the embedded flash source.
+
+endmenu
