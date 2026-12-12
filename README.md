@@ -78,6 +78,7 @@ UI 采用 **LVGL v9** 全中文界面。
 │                               #   lib/api/epass_client.dart、connect/anim/friend/settings 页
 ├── hosttool/                   # 上位机内容编辑工具（PySide6）：
 │                               #   视频→MJPEG 动画、图片→friend.raw、本地预览
+├── webui/                      # 浏览器版内容编辑器（无需安装依赖，本地处理）
 ├── scripts/                    # 内容工具脚本（mp42mjpeg / img2raw565 / inspect_mjpeg）
 ├── tools/pack_mjpeg.py         # MJPEG 打包脚本
 └── tft_nv3007_esp32s3_test.py  # 显示屏点亮测试脚本
@@ -173,7 +174,10 @@ idf.py -p <串口> flash monitor
   - 视频 → MJPEG 动画（支持画面框选、尺寸 142×428、帧率控制）
   - 图片 → `friend.raw`（扩列图）
   - 本地预览动画与扩列图
-  - 运行：`python hosttool/main.py`（`pip install -r hosttool/requirements.txt`）
+   - 运行：`python hosttool/main.py`（`pip install -r hosttool/requirements.txt`）
+- **webui/**：浏览器版编辑器，无需安装依赖；双击 `webui/index.html`，或运行
+  `python -m http.server 8000 -d webui` 后访问 `http://localhost:8000`。
+  支持动画 AVI、`friend.raw` 生成和 raw 还原，文件均在本地浏览器处理。
 - **scripts/**：命令行工具
   - `mp42mjpeg.py` — 视频转 MJPEG 动画
   - `img2raw565.py` — 图片转 RGB565 raw
