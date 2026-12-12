@@ -9,4 +9,6 @@ dependencies:
   espressif/cjson: "^1.7"
   # WS2812 氛围灯（IO16/17 各 3 颗，RMT 后端；IDF 6 需 2.x，1.x 用已移除的 legacy RMT 驱动）
   espressif/led_strip: "^2.0"
+  # USB MSC（设置内「USB模式」：把 /user 分区暴露成 U 盘；与 USB-Serial-JTAG 二选一）
+  espressif/esp_tinyusb: "^1.0"
 

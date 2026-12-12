@@ -2,10 +2,11 @@
  * bump_transfer.h - 碰一碰交友：WiFi 文件交换
  *
  * 单向推送：发起方 STA 连入对端 AP，通过 TCP 推送自己的
- * friend.raw + meta.json；接收方（须在碰一碰页面）监听 TCP 接收并写入 SD。
+ * friend.raw + meta.json（/user 优先，/sd 回退）；接收方（须在碰一碰页面）
+ * 监听 TCP 接收并写入 /user/download/<对端名>/（/user 不可用回退 SD）。
  * 互换需对向再发起一次。
  *
- * 线程：所有网络/SD 操作在独立 worker 任务内执行；UI 只能查询状态。
+ * 线程：所有网络/存储操作在独立 worker 任务内执行；UI 只能查询状态。
  */
 #pragma once
 

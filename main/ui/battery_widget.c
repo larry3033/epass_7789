@@ -64,10 +64,8 @@ static void battery_redraw(void)
     int mv = battery_source_get_voltage_mv();
     charge_state_t st = battery_source_get_charge_state();
 
-    /* 真实电压转百分比：3.4~4.2V 线性（TP4057 4.2V 满充截止） */
-    int pct = (mv - 3400) * 100 / (4200 - 3400);
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
+    /* 真实电压转百分比：3.4V 到满电基准（默认 4.2V，校准后为实测值）线性 */
+    int pct = battery_source_voltage_pct(mv);
 
     uint32_t fill_col = (st == CHARGE_NONE) ? COL_WHITE : COL_GREEN;
     uint32_t shell_col = (st == CHARGE_NONE) ? COL_WHITE : COL_WHITE;

@@ -130,6 +130,20 @@ void settings_save_brightness_pct(int pct)
     save_i32("bl_pct", (int32_t)pct);
 }
 
+void settings_save_rgb_mode(int mode)
+{
+    if (mode < 0) mode = 0;
+    if (mode > 3) mode = 3;
+    save_i32("rgb_mode", (int32_t)mode);
+}
+
+void settings_save_rgb_brightness(int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    save_i32("rgb_pct", (int32_t)pct);
+}
+
 void settings_save_dbg_perf(bool on)
 {
     save_i32("dbg_perf", (int32_t)on);
@@ -143,6 +157,11 @@ void settings_save_dbg_anim(bool on)
 void settings_save_dbg_mem(bool on)
 {
     save_i32("dbg_mem", (int32_t)on);
+}
+
+void settings_save_bat_full_mv(int mv)
+{
+    save_i32("bat_full_mv", mv);
 }
 
 int settings_load_brightness_pct(int default_pct)
@@ -166,6 +185,22 @@ int settings_load_brightness_pct(int default_pct)
     return default_pct;
 }
 
+int settings_load_rgb_mode(int default_val)
+{
+    if (default_val < 0 || default_val > 3) default_val = 0;
+    int32_t val = load_i32("rgb_mode", (int32_t)default_val);
+    if (val < 0 || val > 3) return default_val;
+    return (int)val;
+}
+
+int settings_load_rgb_brightness(int default_pct)
+{
+    if (default_pct < 0 || default_pct > 100) default_pct = 100;
+    int32_t val = load_i32("rgb_pct", (int32_t)default_pct);
+    if (val < 0 || val > 100) return default_pct;
+    return (int)val;
+}
+
 bool settings_load_dbg_perf(bool default_val)
 {
     return load_i32("dbg_perf", (int32_t)default_val) != 0;
@@ -179,4 +214,9 @@ bool settings_load_dbg_anim(bool default_val)
 bool settings_load_dbg_mem(bool default_val)
 {
     return load_i32("dbg_mem", (int32_t)default_val) != 0;
+}
+
+int settings_load_bat_full_mv(int default_mv)
+{
+    return load_i32("bat_full_mv", default_mv);
 }

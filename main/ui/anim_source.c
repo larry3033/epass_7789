@@ -6,8 +6,8 @@
  *      结束后同一内容继续循环（intro/loop 共用一份内嵌数据）
  *   2. SD 卡文件 — anim_source_init() 扫描 /sd/ 子目录，自动发现动画
  *
- * 注意：开机动画本身不在此列（/sd/boot/boot.avi 优先，否则内嵌 sintro.avi，
- * 见 boot_anim.c）；/sd/boot 目录无 loop.avi，不会被扫描成动画条目。
+ * 注意：开机动画本身不在此列（/user/boot/boot.avi → /sd/boot/boot.avi →
+ * 内嵌 sintro.avi，见 boot_anim.c）；boot 目录无 loop.avi，不会被扫描成动画条目。
  *
  * SD 卡扫描逻辑：
  *   遍历 /sd/ 一级子目录，若目录内存在 loop.avi 则视为一个动画条目

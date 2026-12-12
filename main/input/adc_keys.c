@@ -159,6 +159,11 @@ bool adc_keys_is_locked(void)
     return s_locked;
 }
 
+epass_key_t adc_keys_get_stable_key(void)
+{
+    return s_key;
+}
+
 adc_oneshot_unit_handle_t adc_keys_get_unit(void)
 {
     return s_adc_unit;

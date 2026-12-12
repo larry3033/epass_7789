@@ -38,6 +38,22 @@ void player_defer_autostart(void);
 /* 启动播放（player_create 延迟了 NVS 设置加载与动画启动时调用） */
 void player_start(void);
 
+/* ---- USB 模式支持 ---- */
+
+/**
+ * 临时停止当前播放（「USB模式」等场景需腾出存储：FAT 卸载后播放源的
+ * FILE* 会悬空，/sd 动画与 /user boot 源同理）。
+ * ⚠️ 必须在持 LVGL 锁的上下文调用（菜单回调满足）。
+ * 返回 true 表示原先在播放（之后应调 player_resume_playback 恢复）。
+ */
+bool player_suspend_playback(void);
+
+/**
+ * 恢复播放（按默认动画重新起播，flash 内嵌源不依赖任何挂载卷）。
+ * ⚠️ 必须在持 LVGL 锁的上下文调用。
+ */
+void player_resume_playback(void);
+
 int         player_get_anim_count(void);
 const char *player_get_anim_name(int idx);
 

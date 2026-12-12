@@ -11,12 +11,16 @@
  * GET  /api/status
  *   响应 JSON：
  *     { "device_name":"alice", "bio":"...", "has_friend_raw":true,
+ *       "has_user_font":true,
  *       "sd_mounted":true, "sd_total_kb":N, "sd_free_kb":N,
+ *       "user_storage_mounted":true, "user_storage_free_kb":N,
  *       "animations":["开机默认","动画1",...] }
+ *   （has_friend_raw / has_user_font 均为 /user 优先、/sd 回退的探测结果）
  *
  * POST /api/anim/<目录名>?intro=0|1
  *   body = AVI 容器原始字节（RIFF/AVI，MJPEG 编码）。
- *   写入 /sd/<目录名>/{loop,intro}.avi。目录名须 percent-encoded（支持 UTF-8）。
+ *   写入 /sd/<目录名>/{loop,intro}.avi（循环动画包体量无上限，维持 SD）。
+ *   目录名须 percent-encoded（支持 UTF-8）。
  *   intro=1 时写入 intro.avi，否则 loop.avi。上传后自动重新扫描动画列表。
  *   校验：文件需以 RIFF/AVI 开头，否则 400 并删除文件。
  *   响应：{"ok":true,"name":"..","intro":false}
@@ -24,28 +28,42 @@
  * POST /api/boot.avi
  *   body = AVI 容器原始字节（RIFF/AVI，MJPEG 编码），替换开机动画。
  *   校验：RIFF/AVI 头 + 时长 ≥3s（avih dwTotalFrames / dwMicroSecPerFrame），
- *   不达标 400 并删除文件。写入 /sd/boot/boot.avi，下次开机生效。
- *   响应：{"ok":true,"frames":N,"fps":N,"ms":N}
+ *   不达标 400 并删除文件。写入 /user/boot/boot.avi（内置分区，无 SD 也生效），
+ *   下次开机生效。响应：{"ok":true,"frames":N,"fps":N,"ms":N}
  *
  * POST /api/friend.raw
- *   body = 240x320 RGB565 小端，必须恰好 153600 字节，写入 /sd/friend.raw。
+ *   body = 240x320 RGB565 小端，必须恰好 153600 字节，写入 /user/friend.raw。
  *   响应：{"ok":true}
  *
  * POST /api/meta
- *   body JSON：{"name":"新设备名","bio":"新简介"}（name 或 bio 至少一项）
- *   设备名只保留 [A-Za-z0-9._-]、截断 24 字符；bio 任意 UTF-8 截断 127 字符。
- *   写入 /sd/meta.json（保留其他字段）。设备名变更需重启生效（SSID 不变）。
- *   响应：{"ok":true,"need_reboot":true,"name":"..","bio":".."}
+ *   body JSON：{"name":"新设备名","user":"个人名字","bio":"新简介"}
+ *   （name / user / bio 至少一项）
+ *   设备名只保留 [A-Za-z0-9._-]、截断 24 字符；user/bio 任意 UTF-8
+ *   （user 截断 31、bio 截断 127 字节）。写入 /user/meta.json
+ *   （保留其他字段；/user 不可用时回退 /sd）。
+ *   设备名变更需重启生效（SSID 不变）；user/bio 即时生效（内存缓存同步）。
+ *   响应：{"ok":true,"need_reboot":true,"name":"..","user":"..","bio":".."}
+ *
+ * POST /api/font
+ *   body = TTF/OTF 字体文件（4KB-4MB，校验 sfnt 魔数），写入 /user/fonts/APHT.ttf。
+ *   重启后 font_loader 以 /user/fonts 优先加载（整读 PSRAM，data 模式渲染）。
+ *   响应：{"ok":true,"bytes":N}
+ *
+ * DELETE /api/font
+ *   删除 /user/fonts/ 下全部字体文件，重启后回退内嵌子集字库 APHT_mini.ttf。
+ *   响应：{"ok":true}
  *
  * POST /api/reboot
- *   重启设备（设备名修改后调用）。响应后立即重启。
+ *   重启设备（设备名/字体修改后调用）。响应后立即重启。
  */
 #include "phone_sync.h"
 
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #include <errno.h>
 #include "esp_log.h"
 #include "esp_http_server.h"
@@ -54,6 +72,7 @@
 #include "esp_system.h"
 #include "cJSON.h"
 #include "sd_card.h"
+#include "user_storage.h"
 #include "anim_source.h"
 #include "wifi_discovery.h"
 #include "esp_lvgl_port.h"
@@ -67,10 +86,13 @@ static const char *TAG = "phone_sync";
 #define META_BUF        1024
 #define BOOT_MIN_MS     3000     /* 开机动画最短时长（保证加载时间，用户定案） */
 #define BOOT_MAX_BYTES  (16 * 1024 * 1024)   /* 开机动画上传上限 */
+#define FONT_MIN_BYTES  (4 * 1024)           /* 字体上传下限：低于此必非完整字库 */
+#define FONT_MAX_BYTES  (4 * 1024 * 1024)    /* 字体上传上限：与 font_loader PSRAM 上限一致 */
 
 static httpd_handle_t s_server = NULL;
 static bool           s_inited = false;
 static char           s_bio[128] = "";
+static char           s_user[32] = "";   /* meta.json 的 user 字段（个人名字） */
 
 /* ---------------- 工具 ---------------- */
 
@@ -131,10 +153,17 @@ static void sanitize_name(const char *in, char *out, size_t out_size)
 
 /* ---------------- meta.json 读写（name / bio） ---------------- */
 
+/* meta.json 路径：/user 优先（2026-09-07 迁移），无则 /sd。读侧探测两者，
+ * 写侧固定 /user（不可用时由调用方回退 /sd）。 */
+#define META_USER_PATH  "/user/meta.json"
+#define META_SD_PATH    "/sd/meta.json"
+
 static void meta_load_bio(void)
 {
     s_bio[0] = '\0';
-    FILE *f = fopen("/sd/meta.json", "rb");
+    s_user[0] = '\0';
+    FILE *f = fopen(META_USER_PATH, "rb");
+    if (!f) f = fopen(META_SD_PATH, "rb");
     if (!f) return;
     char *buf = malloc(META_BUF);
     if (buf) {
@@ -145,19 +174,24 @@ static void meta_load_bio(void)
         if (bio && cJSON_IsString(bio) && bio->valuestring) {
             strncpy(s_bio, bio->valuestring, sizeof(s_bio) - 1);
         }
+        cJSON *user = root ? cJSON_GetObjectItem(root, "user") : NULL;
+        if (user && cJSON_IsString(user) && user->valuestring) {
+            strncpy(s_user, user->valuestring, sizeof(s_user) - 1);
+        }
         if (root) cJSON_Delete(root);
         free(buf);
     }
     fclose(f);
 }
 
-static esp_err_t meta_save(const char *name, const char *bio)
+static esp_err_t meta_save(const char *name, const char *user, const char *bio)
 {
     cJSON *root = cJSON_CreateObject();
     if (!root) return ESP_ERR_NO_MEM;
 
-    /* 读取现有 meta.json 合并（保留未知字段） */
-    FILE *f = fopen("/sd/meta.json", "rb");
+    /* 读取现有 meta.json 合并（保留未知字段）：/user 优先，无则 /sd */
+    FILE *f = fopen(META_USER_PATH, "rb");
+    if (!f) f = fopen(META_SD_PATH, "rb");
     if (f) {
         char *buf = malloc(META_BUF);
         if (buf) {
@@ -179,6 +213,10 @@ static esp_err_t meta_save(const char *name, const char *bio)
         cJSON_DeleteItemFromObject(root, "name");
         cJSON_AddStringToObject(root, "name", name);
     }
+    if (user) {
+        cJSON_DeleteItemFromObject(root, "user");
+        cJSON_AddStringToObject(root, "user", user);
+    }
     if (bio) {
         cJSON_DeleteItemFromObject(root, "bio");
         cJSON_AddStringToObject(root, "bio", bio);
@@ -192,7 +230,9 @@ static esp_err_t meta_save(const char *name, const char *bio)
     cJSON_Delete(root);
 
     esp_err_t err = ESP_OK;
-    f = fopen("/sd/meta.json", "wb");
+    /* 写入目标：/user 优先；内置分区不可用（挂载失败）时回退 /sd */
+    const char *out_path = user_storage_is_mounted() ? META_USER_PATH : META_SD_PATH;
+    f = fopen(out_path, "wb");
     if (!f) {
         err = ESP_FAIL;
     } else {
@@ -286,9 +326,14 @@ static esp_err_t h_status(httpd_req_t *req)
     if (!root) return ESP_ERR_NO_MEM;
 
     cJSON_AddStringToObject(root, "device_name", wifi_discovery_get_my_name());
+    cJSON_AddStringToObject(root, "user", s_user);
     cJSON_AddStringToObject(root, "bio", s_bio);
-    cJSON_AddBoolToObject(root, "has_friend_raw", file_exists("/sd/friend.raw"));
+    cJSON_AddBoolToObject(root, "has_friend_raw",
+                          file_exists("/user/friend.raw") || file_exists("/sd/friend.raw"));
+    cJSON_AddBoolToObject(root, "has_user_font",
+                          file_exists("/user/fonts/APHT.ttf"));
     cJSON_AddBoolToObject(root, "sd_mounted", sd_card_is_mounted());
+    cJSON_AddBoolToObject(root, "user_storage_mounted", user_storage_is_mounted());
 
     cJSON *anims = cJSON_CreateArray();
     int n = anim_source_get_count();
@@ -301,6 +346,11 @@ static esp_err_t h_status(httpd_req_t *req)
     if (sd_card_get_space(&sp)) {
         cJSON_AddNumberToObject(root, "sd_total_kb", (double)sp.total_kb);
         cJSON_AddNumberToObject(root, "sd_free_kb", (double)sp.free_kb);
+    }
+    uint64_t utotal = 0, ufree = 0;
+    if (user_storage_get_space(&utotal, &ufree)) {
+        cJSON_AddNumberToObject(root, "user_storage_total_kb", (double)(utotal / 1024));
+        cJSON_AddNumberToObject(root, "user_storage_free_kb", (double)(ufree / 1024));
     }
 
     esp_err_t r = resp_json(req, root);
@@ -405,10 +455,11 @@ static esp_err_t h_upload_anim(httpd_req_t *req)
 
 static esp_err_t h_upload_boot(httpd_req_t *req)
 {
-    /* 开机动画：写 /sd/boot/boot.avi，校验 RIFF/AVI + 时长 ≥3s（用户定案：
-     * 开机动画必须够长以掩盖字库/UI 加载）。通过后下次开机生效。 */
-    if (!sd_card_is_mounted()) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "SD card not mounted");
+    /* 开机动画：写 /user/boot/boot.avi（内置分区，无 SD 也生效），校验
+     * RIFF/AVI + 时长 ≥3s（用户定案：开机动画必须够长以掩盖字库/UI 加载）。
+     * 通过后下次开机生效。 */
+    if (!user_storage_is_mounted()) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "user storage not mounted");
         return ESP_FAIL;
     }
     if (req->content_len <= 12 || req->content_len > BOOT_MAX_BYTES) {
@@ -416,12 +467,12 @@ static esp_err_t h_upload_boot(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    if (mkdir("/sd/boot", 0755) != 0 && errno != EEXIST) {
+    if (mkdir("/user/boot", 0755) != 0 && errno != EEXIST) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "mkdir failed");
         return ESP_FAIL;
     }
 
-    const char *file_path = "/sd/boot/boot.avi";
+    const char *file_path = "/user/boot/boot.avi";
     FILE *f = fopen(file_path, "wb");
     if (!f) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "open failed");
@@ -476,12 +527,16 @@ static esp_err_t h_upload_boot(httpd_req_t *req)
 
 static esp_err_t h_upload_friend(httpd_req_t *req)
 {
+    if (!user_storage_is_mounted()) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "user storage not mounted");
+        return ESP_FAIL;
+    }
     if (req->content_len != RAW_SIZE) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "friend.raw must be 153600 bytes");
         return ESP_FAIL;
     }
 
-    FILE *f = fopen("/sd/friend.raw", "wb");
+    FILE *f = fopen("/user/friend.raw", "wb");
     if (!f) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "open failed");
         return ESP_FAIL;
@@ -497,7 +552,7 @@ static esp_err_t h_upload_friend(httpd_req_t *req)
     }
     fclose(f);
     if (remain > 0) {
-        remove("/sd/friend.raw");
+        remove("/user/friend.raw");
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "recv/write failed");
         return ESP_FAIL;
     }
@@ -506,6 +561,114 @@ static esp_err_t h_upload_friend(httpd_req_t *req)
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "ok", true);
+    esp_err_t r = resp_json(req, root);
+    cJSON_Delete(root);
+    return r;
+}
+
+/* ---------------- 用户字库上传 / 删除 ---------------- */
+
+/* sfnt 魔数校验：TTF(0x00010000) / OTF('OTTO') / TrueType('true') / 集合('ttcf') */
+static bool font_magic_ok(const uint8_t *p)
+{
+    return (p[0] == 0x00 && p[1] == 0x01 && p[2] == 0x00 && p[3] == 0x00) ||
+           memcmp(p, "OTTO", 4) == 0 || memcmp(p, "true", 4) == 0 ||
+           memcmp(p, "ttcf", 4) == 0;
+}
+
+static esp_err_t h_upload_font(httpd_req_t *req)
+{
+    if (!user_storage_is_mounted()) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "user storage not mounted");
+        return ESP_FAIL;
+    }
+    if (req->content_len < FONT_MIN_BYTES || req->content_len > FONT_MAX_BYTES) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                            "font size out of range (4KB - 4MB)");
+        return ESP_FAIL;
+    }
+
+    if (mkdir("/user/fonts", 0755) != 0 && errno != EEXIST) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "mkdir failed");
+        return ESP_FAIL;
+    }
+
+    const char *file_path = "/user/fonts/APHT.ttf";
+    FILE *f = fopen(file_path, "wb");
+    if (!f) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "open failed");
+        return ESP_FAIL;
+    }
+    char buf[RECV_CHUNK];
+    int remain = req->content_len;
+    while (remain > 0) {
+        int n = httpd_req_recv(req, buf,
+                               (size_t)remain < sizeof(buf) ? (size_t)remain : sizeof(buf));
+        if (n <= 0) break;
+        if (fwrite(buf, 1, (size_t)n, f) != (size_t)n) break;
+        remain -= n;
+    }
+    fclose(f);
+    if (remain > 0) {
+        remove(file_path);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "recv/write failed");
+        return ESP_FAIL;
+    }
+
+    /* 校验 sfnt 魔数，不达标删除并拒绝 */
+    uint8_t magic[4] = {0};
+    f = fopen(file_path, "rb");
+    if (f) {
+        size_t rd = fread(magic, 1, sizeof(magic), f);
+        fclose(f);
+        if (rd < sizeof(magic)) memset(magic, 0, sizeof(magic));
+    }
+    if (!font_magic_ok(magic)) {
+        remove(file_path);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "not a valid TTF/OTF file");
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "font uploaded: %d B -> %s (reboot to apply)", req->content_len, file_path);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddNumberToObject(root, "bytes", req->content_len);
+    esp_err_t r = resp_json(req, root);
+    cJSON_Delete(root);
+    return r;
+}
+
+static esp_err_t h_delete_font(httpd_req_t *req)
+{
+    if (!user_storage_is_mounted()) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "user storage not mounted");
+        return ESP_FAIL;
+    }
+
+    /* 删除 /user/fonts/ 下全部字体文件（font_loader 扫描目录取任意 .ttf/.otf） */
+    int removed = 0;
+    DIR *d = opendir("/user/fonts");
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            size_t len = strlen(e->d_name);
+            if (len < 4) continue;
+            const char *ext = e->d_name + len - 4;
+            if (strcasecmp(ext, ".ttf") != 0 && strcasecmp(ext, ".otf") != 0) continue;
+            char path[160];
+            int w = snprintf(path, sizeof(path), "/user/fonts/%s", e->d_name);
+            if (w > 0 && (size_t)w < sizeof(path) && remove(path) == ESP_OK) {
+                removed++;
+            }
+        }
+        closedir(d);
+    }
+    ESP_LOGI(TAG, "user fonts removed: %d (reboot to fall back to APHT_mini)", removed);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddNumberToObject(root, "removed", removed);
     esp_err_t r = resp_json(req, root);
     cJSON_Delete(root);
     return r;
@@ -536,11 +699,16 @@ static esp_err_t h_meta(httpd_req_t *req)
         return ESP_FAIL;
     }
     char name[32] = "";
+    char user[32] = "";
     char bio[128] = "";
     bool bio_present = false;
     cJSON *it = cJSON_GetObjectItem(j, "name");
     if (it && cJSON_IsString(it) && it->valuestring) {
         strncpy(name, it->valuestring, sizeof(name) - 1);
+    }
+    it = cJSON_GetObjectItem(j, "user");
+    if (it && cJSON_IsString(it) && it->valuestring) {
+        strncpy(user, it->valuestring, sizeof(user) - 1);
     }
     it = cJSON_GetObjectItem(j, "bio");
     if (it && cJSON_IsString(it) && it->valuestring) {
@@ -549,8 +717,8 @@ static esp_err_t h_meta(httpd_req_t *req)
     }
     cJSON_Delete(j);
 
-    if (!name[0] && !bio_present) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "need name or bio");
+    if (!name[0] && !user[0] && !bio_present) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "need name, user or bio");
         return ESP_FAIL;
     }
 
@@ -560,21 +728,28 @@ static esp_err_t h_meta(httpd_req_t *req)
         if (strcmp(name, wifi_discovery_get_my_name()) != 0) name_changed = true;
     }
 
-    if (meta_save(name[0] ? name : NULL, bio_present ? bio : NULL) != ESP_OK) {
+    if (meta_save(name[0] ? name : NULL, user[0] ? user : NULL,
+                  bio_present ? bio : NULL) != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "meta save failed");
         return ESP_FAIL;
+    }
+    if (user[0]) {
+        /* 同步更新内存缓存（语义与 name 一致：空串忽略不清空） */
+        strncpy(s_user, user, sizeof(s_user) - 1);
+        s_user[sizeof(s_user) - 1] = '\0';
     }
     if (bio_present) {
         /* 同步更新内存缓存，包括传入空字符串清空 bio */
         strncpy(s_bio, bio, sizeof(s_bio) - 1);
         s_bio[sizeof(s_bio) - 1] = '\0';
     }
-    ESP_LOGI(TAG, "meta updated: name=%s bio=%s (reboot=%d)", name, bio, name_changed);
+    ESP_LOGI(TAG, "meta updated: name=%s user=%s bio=%s (reboot=%d)", name, user, bio, name_changed);
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "ok", true);
     cJSON_AddBoolToObject(root, "need_reboot", name_changed);
     cJSON_AddStringToObject(root, "name", name);
+    cJSON_AddStringToObject(root, "user", s_user);
     cJSON_AddStringToObject(root, "bio", s_bio);
     esp_err_t r = resp_json(req, root);
     cJSON_Delete(root);
@@ -594,12 +769,14 @@ static esp_err_t register_handlers(httpd_handle_t server)
 {
     /* 动画目录名走通配符匹配：/api/anim/ 下的任意子路径（esp_http_server 支持 '*'） */
     static const httpd_uri_t hs[] = {
-        { .uri = "/api/status",     .method = HTTP_GET,  .handler = h_status },
-        { .uri = "/api/anim/*",     .method = HTTP_POST, .handler = h_upload_anim },
-        { .uri = "/api/boot.avi",   .method = HTTP_POST, .handler = h_upload_boot },
-        { .uri = "/api/friend.raw", .method = HTTP_POST, .handler = h_upload_friend },
-        { .uri = "/api/meta",       .method = HTTP_POST, .handler = h_meta },
-        { .uri = "/api/reboot",     .method = HTTP_POST, .handler = h_reboot },
+        { .uri = "/api/status",     .method = HTTP_GET,    .handler = h_status },
+        { .uri = "/api/anim/*",     .method = HTTP_POST,   .handler = h_upload_anim },
+        { .uri = "/api/boot.avi",   .method = HTTP_POST,   .handler = h_upload_boot },
+        { .uri = "/api/friend.raw", .method = HTTP_POST,   .handler = h_upload_friend },
+        { .uri = "/api/meta",       .method = HTTP_POST,   .handler = h_meta },
+        { .uri = "/api/font",       .method = HTTP_POST,   .handler = h_upload_font },
+        { .uri = "/api/font",       .method = HTTP_DELETE, .handler = h_delete_font },
+        { .uri = "/api/reboot",     .method = HTTP_POST,   .handler = h_reboot },
     };
     for (size_t i = 0; i < sizeof(hs) / sizeof(hs[0]); i++) {
         if (httpd_register_uri_handler(server, &hs[i]) != ESP_OK) {
@@ -630,7 +807,7 @@ esp_err_t phone_sync_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = PHONE_SYNC_PORT;
     cfg.stack_size = 8192;
-    cfg.max_uri_handlers = 8;
+    cfg.max_uri_handlers = 10;
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "httpd_start failed");
         s_server = NULL;
@@ -686,4 +863,9 @@ void phone_sync_get_url(char *buf, size_t sz)
 const char *phone_sync_get_bio(void)
 {
     return s_bio;
+}
+
+const char *phone_sync_get_user(void)
+{
+    return s_user;
 }

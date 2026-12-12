@@ -23,6 +23,7 @@
 #include "input/adc_keys.h"
 #include "ui/app.h"
 #include "ui/sd_card.h"
+#include "ui/user_storage.h"
 #include "ui/battery_source.h"
 #include "ui/settings_store.h"
 #include "wifi/wifi_discovery.h"
@@ -45,6 +46,15 @@ void app_main(void)
                  esp_err_to_name(sd_ret));
     }
 
+    // 1.1 挂载内置用户分区（/user，常驻）：开机动画/扩列图/简介/字库的
+    //     首选存储，无 SD 卡也能最低程度使用
+    ESP_LOGI(TAG, "mounting user storage...");
+    esp_err_t user_ret = user_storage_init();
+    if (user_ret != ESP_OK) {
+        ESP_LOGE(TAG, "user storage unavailable: %s — user data disabled, "
+                 "fallbacks only", esp_err_to_name(user_ret));
+    }
+
     // 1.5. 初始化 NVS + netif + event loop（WiFi 前置）
     ESP_LOGI(TAG, "init NVS...");
     esp_err_t ret = nvs_flash_init();
@@ -64,9 +74,13 @@ void app_main(void)
     // 1.6. WiFi 发现模块初始化（仅配置不启动射频；射频电源由下方 rf_enabled 决定）
     ESP_LOGI(TAG, "init WiFi discovery...");
     char dev_name[32] = "epass01";
-    /* 设备名优先读 /sd/meta.json 的 "name" 字段（上位机写入），无则用默认。
+    /* 设备名优先读 meta.json 的 "name" 字段（上位机写入）：/user 优先，无则 /sd。
      * 注意：main task 栈仅 3584B，JSON 缓冲区必须走堆，不能放栈上。 */
-    FILE *meta_f = fopen("/sd/meta.json", "rb");
+    FILE *meta_f = NULL;
+    for (int i = 0; i < 2 && !meta_f; i++) {
+        static const char *meta_paths[] = { "/user/meta.json", "/sd/meta.json" };
+        meta_f = fopen(meta_paths[i], "rb");
+    }
     if (meta_f) {
         char *buf = heap_caps_malloc(1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (buf) {
@@ -86,7 +100,7 @@ void app_main(void)
         }
         fclose(meta_f);
     } else {
-        ESP_LOGI(TAG, "no /sd/meta.json, default name \"%s\"", dev_name);
+        ESP_LOGI(TAG, "no meta.json, default name \"%s\"", dev_name);
     }
     ret = wifi_discovery_init(dev_name);
     if (ret != ESP_OK) {

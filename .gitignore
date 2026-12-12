@@ -85,6 +85,15 @@ Desktop.ini
 frames/
 *.ttf
 
+# 本地生成物 / 调试产物（不入库）：
+#   user_storage.img  用户分区 FATFS 镜像，README 里 fatfsgen 命令可重建
+#   serial_capture.txt 串口抓包日志
+#   friend_pic.*      调试用扩列图素材
+user_storage.img
+serial_capture.txt
+friend_pic.raw
+friend_pic_preview.png
+
 # 内部文档与个人工具脚本（含硬编码本机路径/串口号）
 HANDOFF.md
 .claude/

@@ -32,7 +32,7 @@ static const char *TAG = "ui_player";
 static void player_apply_debug_settings(void);
 
 #define INTRO_MS       800         /* 开机黑屏淡出时长 */
-#define LOW_BATT_MV    3435        /* 5%：3.4 + 0.05*0.8 = 3.44V（范围 3.4~4.2V） */
+/* 低电阈值：按满电基准折算 5%（基准经电池校准更新，见 battery_source.c） */
 
 static lv_display_t   *s_disp          = NULL;
 static lv_obj_t       *s_video_container = NULL;
@@ -250,6 +250,25 @@ void player_start(void)
 }
 
 /* ---------------------------------------------------------------- */
+/* USB 模式支持：临时停播 / 恢复                                       */
+
+bool player_suspend_playback(void)
+{
+    if (!s_player) return false;
+    /* stop_playback 假定调用方持 LVGL 锁（本函数注释已要求） */
+    stop_playback();
+    ESP_LOGI(TAG, "playback suspended (usb mode)");
+    return true;
+}
+
+void player_resume_playback(void)
+{
+    if (s_player) return;   /* 已在播，无需恢复 */
+    player_start();         /* load_settings → 默认动画（flash 内嵌源） */
+    ESP_LOGI(TAG, "playback resumed (usb mode off)");
+}
+
+/* ---------------------------------------------------------------- */
 /* 充电提示框：圆角方框"开始电力运输" + 能量条扫动动画                       */
 
 static void charge_box_opa_cb(void *var, int32_t v)
@@ -407,7 +426,7 @@ static void low_batt_timer_cb(lv_timer_t *t)
     int mv = battery_source_get_voltage_mv();
     charge_state_t st = battery_source_get_charge_state();
     if (st != CHARGE_NONE)  low_box_hide();      /* 充电/充满 → 立即关闭 */
-    else if (mv < LOW_BATT_MV) low_box_show();   /* <5% → 显示并闪烁 */
+    else if (battery_source_voltage_pct(mv) < 5) low_box_show();   /* <5% → 显示并闪烁 */
     else                    low_box_hide();
 }
 

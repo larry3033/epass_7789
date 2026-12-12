@@ -2,8 +2,9 @@
  * bump_transfer.c - 碰一碰交友：WiFi 文件交换
  *
  * 单向推送：发起方 STA 连入对端 AP（epass-<对端名>），通过 TCP 推送
- * 自己的 friend.raw + meta.json；接收方监听 TCP 接收并写入
- * /sd/download/<对端名>/。互换需对向再发起一次。
+ * 自己的 friend.raw + meta.json（均 /user 优先，/sd 回退）；接收方监听 TCP
+ * 接收并写入 /user/download/<对端名>/（/user 不可用回退 /sd）。
+ * 互换需对向再发起一次。
  *
  * 线程：所有网络/SD 操作在独立 worker 任务内串行执行；UI 只能查询状态。
  * 协议（小端，TCP :8080）：
@@ -36,7 +37,7 @@
 #include "cJSON.h"
 
 #include "wifi_discovery.h"
-#include "sd_card.h"
+#include "user_storage.h"
 
 static const char *TAG = "bump";
 
@@ -53,7 +54,7 @@ static const char *TAG = "bump";
 #define SOCK_TIMEOUT_MS   10000
 #define CONNECT_TIMEOUT_S 10
 #define ASSOC_RETRIES     3
-#define MAX_META_READ     8192         /* 发送方读 /sd/meta.json 上限 */
+#define MAX_META_READ     8192         /* 发送方读 meta.json 上限 */
 
 /* 事件组位 */
 #define BIT_GOT_IP        (1 << 0)
@@ -263,9 +264,11 @@ static char *build_meta_json(void)
     cJSON_AddStringToObject(root, "name", wifi_discovery_get_my_name());
     cJSON_AddNumberToObject(root, "version", 1);
 
-    /* 读上位机写入的 /sd/meta.json，原样并入 "meta" 对象（缓冲区走堆，避免占栈） */
+    /* 读自己的 meta.json（/user 优先，/sd 回退），原样并入 "meta" 对象
+     * （缓冲区走堆，避免占栈） */
     cJSON *meta = cJSON_CreateObject();
-    FILE *f = fopen("/sd/meta.json", "rb");
+    FILE *f = fopen("/user/meta.json", "rb");
+    if (!f) f = fopen("/sd/meta.json", "rb");
     if (f) {
         char *buf = heap_caps_malloc(MAX_META_READ, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (buf) {
@@ -393,12 +396,15 @@ static void handle_send(const char *peer)
     s_stop_requested = false;
     set_status(BUMP_STATE_SENDING, false, peer, "发送中");
 
-    if (!sd_card_is_mounted()) {
-        set_status(BUMP_STATE_DONE_ERR, false, peer, "SD不可用");
-        goto finish;
-    }
+    /* 扩列图：/user 优先，/sd 回退（2026-09-07 迁移，无 SD 也能碰一碰） */
+    const char *raw_path = NULL;
     struct stat st;
-    if (stat("/sd/friend.raw", &st) != 0 || st.st_size != (off_t)RAW_SIZE) {
+    if (stat("/user/friend.raw", &st) == 0 && st.st_size == (off_t)RAW_SIZE) {
+        raw_path = "/user/friend.raw";
+    } else if (stat("/sd/friend.raw", &st) == 0 && st.st_size == (off_t)RAW_SIZE) {
+        raw_path = "/sd/friend.raw";
+    }
+    if (!raw_path) {
         set_status(BUMP_STATE_DONE_ERR, false, peer, "无扩列图");
         goto finish;
     }
@@ -442,7 +448,7 @@ static void handle_send(const char *peer)
              (ip.gw.addr >> 16) & 0xFF, (ip.gw.addr >> 24) & 0xFF);
 
     if (!send_header_and_desc(fd, meta_len) ||
-        !send_file_stream(fd, "/sd/friend.raw") ||
+        !send_file_stream(fd, raw_path) ||
         !send_all(fd, meta, meta_len)) {
         ESP_LOGW(TAG, "tx send failed errno=%d", errno);
         set_status(BUMP_STATE_DONE_ERR, false, peer, "发送失败");
@@ -601,29 +607,30 @@ static void handle_receive(int fd)
         cJSON_Delete(j);
     }
 
-    /* 写入 /sd/download/<sanitized>/ */
+    /* 写入 /user/download/<sanitized>/（/user 不可用回退 /sd） */
     char sanitized[32];
     sanitize_name(peer, sanitized, sizeof(sanitized));
+    const char *dl_root = user_storage_is_mounted() ? "/user/download" : "/sd/download";
     char dir_path[96];
-    snprintf(dir_path, sizeof(dir_path), "/sd/download");
+    snprintf(dir_path, sizeof(dir_path), "%s", dl_root);
     if (!ensure_dir(dir_path)) {
         set_status(BUMP_STATE_DONE_ERR, true, peer, "写入失败");
         goto out;
     }
-    snprintf(dir_path, sizeof(dir_path), "/sd/download/%s", sanitized);
+    snprintf(dir_path, sizeof(dir_path), "%s/%s", dl_root, sanitized);
     if (!ensure_dir(dir_path)) {
         set_status(BUMP_STATE_DONE_ERR, true, peer, "写入失败");
         goto out;
     }
 
     char file_path[128];
-    snprintf(file_path, sizeof(file_path), "/sd/download/%s/%s", sanitized, FILE_RAW_NAME);
+    snprintf(file_path, sizeof(file_path), "%s/%s/%s", dl_root, sanitized, FILE_RAW_NAME);
     if (!write_file(file_path, raw_buf, RAW_SIZE)) {
         set_status(BUMP_STATE_DONE_ERR, true, peer, "写入失败");
         goto out;
     }
     if (meta_found) {
-        snprintf(file_path, sizeof(file_path), "/sd/download/%s/%s", sanitized, FILE_META_NAME);
+        snprintf(file_path, sizeof(file_path), "%s/%s/%s", dl_root, sanitized, FILE_META_NAME);
         if (!write_file(file_path, meta_buf, meta_len)) {
             ESP_LOGW(TAG, "meta.json 写入失败，但 friend.raw 已保存");
         }
@@ -631,7 +638,7 @@ static void handle_receive(int fd)
 
     ack = 0x00;
     set_status(BUMP_STATE_DONE_OK, true, peer, "已收到");
-    ESP_LOGI(TAG, "received from %s -> /sd/download/%s/", peer, sanitized);
+    ESP_LOGI(TAG, "received from %s -> %s/%s/", peer, dl_root, sanitized);
 
 out:
     if (ack != 0x00) ESP_LOGW(TAG, "rx abort ack=%u errno=%d", ack, errno);

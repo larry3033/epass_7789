@@ -48,3 +48,10 @@ void adc_keys_set_locked(bool lock);
  * @brief 查询按键是否处于锁定状态
  */
 bool adc_keys_is_locked(void);
+
+/**
+ * @brief 查询当前去抖后的物理键（不经 LVGL 分发，锁定状态也有效）。
+ *
+ * boot 动画 loop 驻留期间轮询用：intro 播完后按任意物理键离开 boot。
+ */
+epass_key_t adc_keys_get_stable_key(void);

@@ -11,6 +11,7 @@
  */
 #include "battery_source.h"
 #include "input/adc_keys.h"
+#include "settings_store.h"
 #include "esp_log.h"
 #include "esp_adc/adc_oneshot.h"
 #include "driver/gpio.h"
@@ -23,9 +24,15 @@ static const char *TAG = "batt_src";
 #define PIN_STB    GPIO_NUM_16   /* TP4057 STB，低有效 */
 #define PIN_PWR    GPIO_NUM_5    /* 关机触发线，暂不启用 */
 
+#define BATT_EMPTY_MV 3400   /* 电量下限（0%）固定；上限用校准基准 */
+
 static adc_oneshot_unit_handle_t s_adc_unit = NULL;
 static adc_channel_t s_adc_chan = BATT_ADC_CHANNEL;
 static bool s_init = false;
+
+/* 满电基准电压（mV）。出厂默认 4200（TP4057 4.2V 截止）；设置→开发调试→
+ * 电池校准实测后经 battery_source_set_full_mv 更新并持久化。 */
+static int s_full_mv = 4200;
 
 /* 关机触发线预配置：弱下拉输入（功能暂不启用，仅防悬空。
  * ⚠️ 2026-08-30 实测：外部关机电路对 IO5 电平敏感，配弱上拉会把设备
@@ -41,6 +48,16 @@ void power_pins_init(void)
     };
     ESP_ERROR_CHECK(gpio_config(&io_conf));
     ESP_LOGI(TAG, "power pins ready (PWR trig GPIO %d, weak pull-down, inactive)", PIN_PWR);
+}
+
+void power_trigger_shutdown(void)
+{
+    /* 外部关机电路：IO5 高电平触发断电。平时弱下拉输入（power_pins_init），
+     * 关机时切输出驱动高。若电路存在，供电随即被切断、本函数不返回后续；
+     * 若不存在（无外部电路），设备继续运行，打印日志便于发现。 */
+    ESP_LOGW(TAG, "power off: driving GPIO%d HIGH to trigger shutdown", PIN_PWR);
+    ESP_ERROR_CHECK(gpio_set_direction(PIN_PWR, GPIO_MODE_OUTPUT));
+    ESP_ERROR_CHECK(gpio_set_level(PIN_PWR, 1));
 }
 
 esp_err_t battery_source_init(void)
@@ -76,9 +93,39 @@ esp_err_t battery_source_init(void)
     }
 
     s_init = true;
-    ESP_LOGI(TAG, "battery ADC ready (GPIO 4, chan %d, div2), charge pins GPIO15/16",
-             (int)s_adc_chan);
+    /* 校准过的满电基准（未校准默认 4200）；防御 NVS 脏数据 */
+    s_full_mv = settings_load_bat_full_mv(4200);
+    if (s_full_mv < 3800 || s_full_mv > 4400) s_full_mv = 4200;
+    ESP_LOGI(TAG, "battery ADC ready (GPIO 4, chan %d, div2), charge pins GPIO15/16, full ref %dmV",
+             (int)s_adc_chan, s_full_mv);
     return ESP_OK;
+}
+
+int battery_source_full_mv(void)
+{
+    return s_full_mv;
+}
+
+void battery_source_set_full_mv(int mv)
+{
+    if (mv < 3800 || mv > 4400) {
+        ESP_LOGW(TAG, "full ref %dmV out of range, rejected", mv);
+        return;
+    }
+    s_full_mv = mv;
+    settings_save_bat_full_mv(mv);
+    ESP_LOGI(TAG, "battery full reference calibrated: %dmV", mv);
+}
+
+/* 电压→电量百分比：3.4V（0%）到满电基准（100%）线性映射。
+ * 电池校准（menu.c 开发调试）更新基准后即生效。 */
+int battery_source_voltage_pct(int mv)
+{
+    if (s_full_mv <= BATT_EMPTY_MV) return mv >= s_full_mv ? 100 : 0;
+    int pct = (mv - BATT_EMPTY_MV) * 100 / (s_full_mv - BATT_EMPTY_MV);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    return pct;
 }
 
 /* 读多次取平均，滤掉纹波 */

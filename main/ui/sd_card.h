@@ -39,6 +39,18 @@ esp_err_t sd_card_unmount(void);
 /** SD 卡是否已挂载 */
 bool sd_card_is_mounted(void);
 
+/**
+ * 把 SD 卡 FAT 让渡给 USB 主机（「USB模式」开启时调用，卸本机 FAT，
+ * MSC LUN 直接读写卡扇区）。host 与卡保持初始化。幂等。
+ */
+esp_err_t sd_card_expose_to_usb(void);
+
+/**
+ * 从 USB 主机收回 SD 卡（「USB模式」关闭 / PC 弹出磁盘后重挂 /sd）。
+ * 幂等（已挂时直接返回 OK）。
+ */
+esp_err_t sd_card_reclaim_from_usb(void);
+
 /** SD 卡空间信息（单位：KB） */
 typedef struct {
     uint64_t total_kb;

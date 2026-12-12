@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-/** 初始化（app_main 调用一次）：读取 /sd/meta.json 的 bio 缓存 */
+/** 初始化（app_main 调用一次）：读取 meta.json（/user 优先）的 bio 缓存 */
 esp_err_t phone_sync_init(void);
 
 /** 进入手机同步：启动 HTTP server（监听 AP netif :80）+ 暂停周期扫描。
@@ -37,8 +37,11 @@ void phone_sync_get_ssid(char *buf, size_t sz);
 /** 手机访问地址：http://192.168.4.1（固定） */
 void phone_sync_get_url(char *buf, size_t sz);
 
-/** 设备简介（/sd/meta.json 的 bio 字段，未设置时为空串） */
+/** 设备简介（meta.json 的 bio 字段，未设置时为空串） */
 const char *phone_sync_get_bio(void);
+
+/** 个人名字（meta.json 的 user 字段，未设置时为空串） */
+const char *phone_sync_get_user(void);
 
 #ifdef __cplusplus
 }
